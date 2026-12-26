@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF Markup &amp; Measure</title>
+<style>
+:root{
+  --bg:#eef0f3; --panel:#ffffff; --panel2:#f6f7f9; --line:#d9dde3; --text:#1d2330; --muted:#677084;
+  --accent:#1f6feb; --accent-weak:#e3edfd; --warn:#b45309; --warn-bg:#fff4e0; --danger:#c62828;
+  --canvas-bg:#7b818c; --shadow:0 1px 3px rgba(0,0,0,.25);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#16191f; --panel:#1f232b; --panel2:#262b34; --line:#363c47; --text:#e6e9ef; --muted:#9aa3b2;
+    --accent:#5b9bff; --accent-weak:#23324a; --warn:#f0a440; --warn-bg:#3a2c14; --danger:#ff6b6b;
+    --canvas-bg:#3a3f48; --shadow:0 1px 3px rgba(0,0,0,.6);
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#16191f; --panel:#1f232b; --panel2:#262b34; --line:#363c47; --text:#e6e9ef; --muted:#9aa3b2;
+  --accent:#5b9bff; --accent-weak:#23324a; --warn:#f0a440; --warn-bg:#3a2c14; --danger:#ff6b6b;
+  --canvas-bg:#3a3f48; --shadow:0 1px 3px rgba(0,0,0,.6);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:13px/1.35 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;overflow:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+#app{display:grid;grid-template-rows:auto auto 1fr auto auto;height:100vh}
+/* top bar */
+#top{display:flex;align-items:center;gap:6px;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
+#top .brand{font-weight:650;letter-spacing:.2px;margin-right:6px;white-space:nowrap}
+#top .brand small{font-weight:400;color:var(--muted);margin-left:6px}
+.sep{width:1px;height:22px;background:var(--line);margin:0 4px}
+.btn{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:var(--panel);cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--panel2)}
+.btn:disabled{opacity:.45;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{filter:brightness(1.07)}
+.btn.icon{padding:0 6px}
+.btn svg{width:17px;height:17px}
+.btn.on{background:var(--accent-weak);border-color:var(--accent)}
+#fileName{color:var(--muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:1560px){#top .brand{display:none} #fileName{max-width:150px}}
+#scaleBtn{max-width:240px;overflow:hidden;text-overflow:ellipsis}
+#scaleBtn.none{background:var(--warn-bg);border-color:var(--warn);color:var(--warn)}
+.grow{flex:1}
+/* tools */
+#tools{display:flex;align-items:stretch;gap:2px;padding:4px 8px;background:var(--panel2);border-bottom:1px solid var(--line);overflow-x:auto}
+.tgroup{display:flex;align-items:stretch;gap:2px;padding-right:6px;margin-right:6px;border-right:1px solid var(--line)}
+.tgroup:last-child{border-right:none}
+.tgroup .glabel{writing-mode:vertical-rl;transform:rotate(180deg);font-size:9.5px;letter-spacing:.8px;text-transform:uppercase;color:var(--muted);padding:0 2px;text-align:center}
+.tool{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;width:58px;height:46px;border:1px solid transparent;border-radius:6px;background:transparent;cursor:pointer;font-size:10.5px;color:var(--text)}
+.tool svg{width:21px;height:21px}
+.tool:hover{background:var(--panel)}
+.tool.on{background:var(--accent-weak);border-color:var(--accent);color:var(--accent)}
+/* main */
+#main{display:flex;min-height:0;min-width:0}
+#thumbs,#props{flex:none}
+#thumbs{width:172px;display:flex;flex-direction:column;background:var(--panel);border-right:1px solid var(--line)}
+#thumbBar{display:grid;grid-template-columns:repeat(4,1fr);gap:2px;padding:6px;border-bottom:1px solid var(--line)}
+#thumbBar button{height:30px;border:1px solid transparent;border-radius:6px;background:transparent;cursor:pointer;color:var(--text);display:flex;align-items:center;justify-content:center}
+#thumbBar button:hover:not(:disabled){background:var(--panel2);border-color:var(--line)}
+#thumbBar button:disabled{opacity:.35;cursor:default}
+#thumbBar svg{width:18px;height:18px}
+#thumbSelInfo{font-size:11px;color:var(--muted);padding:3px 8px;border-bottom:1px solid var(--line);min-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#thumbList{flex:1;overflow-y:auto;padding:6px 0}
+#thumbList.filedrop{background:var(--accent-weak)}
+.thumb.sel canvas{outline:3px solid var(--accent);outline-offset:1px}
+.thumb.sel span:first-of-type{color:var(--accent);font-weight:600}
+.thumb.dragging{opacity:.4}
+.thumb.dropBefore{box-shadow:inset 0 3px 0 var(--accent)}
+.thumb.dropAfter{box-shadow:inset 0 -3px 0 var(--accent)}
+#thumbs.hidden,#props.hidden{display:none}
+.thumb{display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 0;cursor:pointer}
+.thumb canvas{background:#fff;box-shadow:var(--shadow);max-width:118px;border:2px solid transparent}
+.thumb.on canvas{border-color:var(--accent)}
+.thumb span{font-size:11px;color:var(--muted)}
+.thumb .badge{font-size:10px;color:var(--accent)}
+#center{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+#viewbar{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;padding:5px 10px;background:var(--panel);border-top:1px solid var(--line)}
+#viewbar .vgroup{display:flex;align-items:center;gap:3px}
+#viewbar .vsep{width:1px;height:22px;background:var(--line);margin:0 6px}
+#viewbar .vlabel{color:var(--muted);margin:0 3px;white-space:nowrap}
+.vb{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:30px;min-width:30px;padding:0 6px;border:1px solid transparent;border-radius:6px;background:transparent;cursor:pointer;color:var(--text)}
+.vb svg{width:18px;height:18px}
+.vb:hover:not(:disabled){background:var(--panel2);border-color:var(--line)}
+.vb:disabled{opacity:.35;cursor:default}
+.vb.txt{padding:0 9px}
+.vb.on{background:var(--accent-weak);border-color:var(--accent);color:var(--accent)}
+#pageInput{width:54px;height:30px;text-align:center;border:1px solid var(--line);border-radius:6px;background:var(--panel2);font-variant-numeric:tabular-nums}
+.zoombox{display:flex;align-items:center;border:1px solid var(--line);border-radius:6px;background:var(--panel2);height:30px;overflow:hidden}
+#zoomInput{width:58px;height:100%;border:0;background:transparent;text-align:center;font-variant-numeric:tabular-nums;outline:none}
+#btnZoomMenu{height:100%;border:0;border-left:1px solid var(--line);background:transparent;cursor:pointer;padding:0 7px;color:var(--muted)}
+#btnZoomMenu:hover{background:var(--panel)}
+#pageInput:focus,.zoombox:focus-within{border-color:var(--accent);outline:none}
+#viewer{flex:1;position:relative;background:var(--canvas-bg);min-width:0;min-height:0;overflow:hidden}
+#scroller{position:absolute;inset:0;overflow:auto}
+#sizer{position:relative}
+.pagecanvas{position:absolute;display:block}
+#base{box-shadow:0 2px 10px rgba(0,0,0,.35);background:#fff}
+#overlay{position:absolute;left:0;top:0;pointer-events:none}
+#editor{position:absolute;display:none;resize:none;border:1px dashed var(--accent);background:rgba(255,255,255,.92);outline:none;overflow:hidden;font-family:Helvetica,Arial,sans-serif;line-height:1.2;padding:0;margin:0;z-index:5;color:#000;white-space:pre-wrap;word-wrap:break-word}
+#drop{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:#eef1f6;text-align:center;pointer-events:none}
+#drop .card{pointer-events:auto;background:rgba(20,24,32,.55);border:2px dashed rgba(255,255,255,.45);border-radius:12px;padding:28px 36px;max-width:440px}
+#drop h2{margin:0 0 6px;font-size:18px;font-weight:600}
+#drop p{margin:0 0 14px;opacity:.85}
+#viewer.dragover #drop .card{border-color:#fff;background:rgba(31,111,235,.45)}
+/* props */
+#props{width:230px;overflow-y:auto;background:var(--panel);border-left:1px solid var(--line);padding:10px 12px}
+#props h3{margin:0 0 2px;font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted)}
+#props .target{font-weight:600;margin-bottom:10px}
+.prow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:7px 0}
+.prow label{color:var(--muted)}
+.prow input[type=number]{width:70px;height:26px;border:1px solid var(--line);border-radius:5px;background:var(--panel2);padding:0 6px}
+.prow input[type=color]{width:44px;height:26px;border:1px solid var(--line);border-radius:5px;padding:1px;background:var(--panel2)}
+.prow input[type=range]{width:100px}
+.pcol{margin:8px 0}
+.pcol label{display:block;color:var(--muted);margin-bottom:3px}
+.pcol input[type=text],.pcol textarea{width:100%;border:1px solid var(--line);border-radius:5px;background:var(--panel2);padding:4px 6px}
+.pcol textarea{height:60px;resize:vertical}
+.valuebox{background:var(--accent-weak);border-radius:6px;padding:8px 10px;margin:8px 0;font-weight:600;font-variant-numeric:tabular-nums}
+.valuebox small{display:block;font-weight:400;color:var(--muted)}
+.hint{color:var(--muted);font-size:12px;margin-top:10px}
+.swatches{display:flex;gap:4px;flex-wrap:wrap;margin:4px 0 8px}
+.sw{width:18px;height:18px;border-radius:4px;border:1px solid rgba(0,0,0,.25);cursor:pointer}
+/* list */
+#list{background:var(--panel);border-top:1px solid var(--line);display:flex;flex-direction:column;height:min(200px,24vh);min-height:110px}
+#list.hidden{display:none}
+#list .lhead{display:flex;align-items:center;gap:8px;padding:5px 10px;border-bottom:1px solid var(--line)}
+#list .lhead b{font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted)}
+#list select{height:26px;border:1px solid var(--line);border-radius:5px;background:var(--panel2)}
+#listBody{overflow:auto;flex:1}
+table{border-collapse:collapse;width:100%;font-size:12.5px}
+th,td{padding:4px 8px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{position:sticky;top:0;background:var(--panel2);font-weight:600;color:var(--muted);z-index:1}
+td.num{font-variant-numeric:tabular-nums}
+td.wrap{white-space:normal;max-width:320px}
+tr.on td{background:var(--accent-weak)}
+tbody tr{cursor:pointer}
+tbody tr:hover td{background:var(--panel2)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+#totals{padding:5px 10px;border-top:1px solid var(--line);color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#totals b{color:var(--text);font-weight:600}
+/* status */
+#status{display:flex;gap:16px;align-items:center;padding:3px 10px;background:var(--panel2);border-top:1px solid var(--line);color:var(--muted);font-size:12px;min-height:24px}
+#status .live{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+/* modal */
+#modalWrap{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;align-items:center;justify-content:center;z-index:50}
+#modalWrap.show{display:flex}
+#modal{background:var(--panel);border-radius:10px;box-shadow:0 10px 40px rgba(0,0,0,.35);width:min(460px,calc(100vw - 32px));max-height:calc(100vh - 40px);overflow:auto;padding:18px 20px}
+#modal h2{margin:0 0 12px;font-size:16px}
+#modal .row{display:flex;gap:10px;align-items:center;margin:10px 0}
+#modal .row > label{width:110px;color:var(--muted);flex:none}
+#modal input[type=text],#modal select{height:30px;border:1px solid var(--line);border-radius:6px;background:var(--panel2);padding:0 8px;flex:1;min-width:0}
+#modal .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+#modal .note{color:var(--muted);font-size:12px;margin:6px 0}
+#modal .err{color:var(--danger);font-size:12px;min-height:16px}
+#modal kbd{display:inline-block;min-width:20px;padding:1px 5px;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;background:var(--panel2);font:11px/1.4 ui-monospace,Consolas,monospace;text-align:center}
+#modal table td{white-space:normal}
+#menu{position:fixed;display:none;z-index:80;min-width:230px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 28px rgba(0,0,0,.25);padding:4px}
+#menu button{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 12px;border-radius:5px;cursor:pointer}
+#menu button:hover:not(:disabled){background:var(--accent-weak)}
+#menu button:disabled{opacity:.4;cursor:default}
+#menu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+#modal.wide{width:min(640px,calc(100vw - 32px))}
+.mrow{display:grid;grid-template-columns:1fr 54px 110px auto;gap:6px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.mrow .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mrow input{height:28px;border:1px solid var(--line);border-radius:6px;background:var(--panel2);padding:0 6px;width:100%}
+.mrow .btn{height:26px;padding:0 7px}
+#modal input[type=number]{height:30px;border:1px solid var(--line);border-radius:6px;background:var(--panel2);padding:0 8px;width:80px}
+#modal .radio{display:flex;flex-direction:column;gap:6px;flex:1}
+@media (max-width:1280px){.tool{width:50px;font-size:9.5px}.tool svg{width:19px;height:19px}}
+@media (max-width:1100px){.tool{width:38px;height:38px}.tool span{display:none}.tgroup .glabel{display:none}.vb.txt .lbl{display:none}#viewbar .vsep{margin:0 2px}}
+@media (max-height:760px){.tool{height:38px}.tool span{display:none}}
+#toast{position:fixed;left:50%;bottom:44px;transform:translateX(-50%);background:#20252e;color:#fff;padding:8px 14px;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.3);display:none;z-index:60;max-width:80vw}
+#busy{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.25);z-index:70;color:#fff;font-size:15px}
+#busy.show{display:flex}
+</style>
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <div class="brand">PDF Markup &amp; Measure</div>
+    <button class="btn" id="btnNew" title="New blank PDF"></button>
+    <button class="btn" id="btnOpen" title="Open a PDF or an image (Ctrl+O)"></button>
+    <button class="btn" id="btnSave" title="Save (Ctrl+S)" disabled></button>
+    <button class="btn" id="btnSaveAs" title="Save as a new file (Ctrl+Shift+S)" disabled>Save As</button>
+    <span id="fileName"></span>
+    <button class="btn" id="btnPages" title="Insert, merge, extract or delete pages">Pages &#9662;</button>
+    <div class="sep"></div>
+    <button class="btn icon" id="btnUndo" title="Undo (Ctrl+Z)" disabled></button>
+    <button class="btn icon" id="btnRedo" title="Redo (Ctrl+Y)" disabled></button>
+    <div class="sep"></div>
+    <button class="btn none" id="scaleBtn" title="Set the drawing scale for this page">Scale: not set</button>
+    <div class="grow"></div>
+    <button class="btn on" id="btnThumbs" title="Show/hide page thumbnails">Thumbnails</button>
+    <button class="btn on" id="btnProps" title="Show/hide properties">Properties</button>
+    <button class="btn on" id="btnList" title="Show/hide markups list">Markups list</button>
+    <button class="btn icon" id="btnSettings" title="Settings"></button>
+    <button class="btn icon" id="btnHelp" title="Keyboard shortcuts (?)">?</button>
+  </header>
+  <nav id="tools"></nav>
+  <div id="main">
+    <aside id="thumbs"><div id="thumbBar"></div><div id="thumbSelInfo"></div><div id="thumbList"></div></aside>
+    <div id="center">
+    <div id="viewer">
+      <div id="scroller"><div id="sizer"><canvas id="base" class="pagecanvas" style="display:none"></canvas><canvas id="hires" class="pagecanvas"></canvas></div></div>
+      <canvas id="overlay"></canvas>
+      <textarea id="editor" spellcheck="true"></textarea>
+      <div id="drop"><div class="card"><h2>Open a PDF or a screenshot</h2><p>Drop a drawing set or an image here, or paste a screenshot (Ctrl+V). Files stay on this computer; nothing is uploaded.</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button class="btn primary" id="btnOpen2">Open…</button><button class="btn" id="btnNew2" style="color:var(--text)">New blank PDF…</button><button class="btn" id="btnMerge2" style="color:var(--text)">Merge…</button></div></div></div>
+    </div>
+    <div id="viewbar">
+      <div class="vgroup">
+        <button class="vb" id="btnFirst" title="First page (Home)"></button>
+        <button class="vb" id="btnPrev" title="Previous page (Page Up)"></button>
+        <span class="vlabel">Page</span><input id="pageInput" value="" inputmode="numeric" aria-label="Page number" title="Type a page number and press Enter (Ctrl+G)"><span class="vlabel" id="pageCount">of –</span>
+        <button class="vb" id="btnNext" title="Next page (Page Down)"></button>
+        <button class="vb" id="btnLast" title="Last page (End)"></button>
+      </div>
+      <div class="vsep"></div>
+      <div class="vgroup">
+        <button class="vb" id="btnZoomOut" title="Zoom out (Ctrl+-)"></button>
+        <div class="zoombox"><input id="zoomInput" value="" aria-label="Zoom percent" title="Type a zoom % and press Enter"><button id="btnZoomMenu" title="Zoom presets">&#9662;</button></div>
+        <button class="vb" id="btnZoomIn" title="Zoom in (Ctrl+=)"></button>
+      </div>
+      <div class="vsep"></div>
+      <div class="vgroup">
+        <button class="vb txt" id="btnFitW" title="Fit width (Ctrl+2 or W)"></button>
+        <button class="vb txt" id="btnFitP" title="Fit whole page (Ctrl+0 or F)"></button>
+        <button class="vb txt" id="btnActual" title="Actual size, 100% (Ctrl+1)"></button>
+      </div>
+    </div>
+    </div>
+    <aside id="props"></aside>
+  </div>
+  <section id="list">
+    <div class="lhead"><b>Markups</b>
+      <select id="listFilter"><option value="all">All pages</option><option value="page">This page</option></select>
+      <select id="listType"><option value="">All types</option></select>
+      <div class="grow"></div>
+      <button class="btn" id="btnCsv" title="Export the markups list to CSV (opens in Excel)">Export CSV</button>
+    </div>
+    <div id="listBody"></div>
+    <div id="totals"></div>
+  </section>
+  <footer id="status"><span id="stHint">Open a PDF to begin.</span><span class="grow"></span><span class="live" id="stLive"></span><span id="stCursor"></span></footer>
+</div>
+<div id="modalWrap"><div id="modal"></div></div>
+<div id="toast"></div>
+<div id="menu"></div>
+<input type="file" id="pickInput" accept="application/pdf,.pdf,image/*,.png,.jpg,.jpeg,.gif,.bmp,.webp" multiple hidden>
+<div id="busy"><span id="busyText">Working…</span></div>
+<input type="file" id="fileInput" accept="application/pdf,.pdf,image/*,.png,.jpg,.jpeg,.gif,.bmp,.webp" multiple hidden>
+<script id="pdfjs-worker" type="text/js-worker">__PDFJS_WORKER__</script>
+<script>__PDFJS__</script>
+<script>__PDFLIB__</script>
+<script>__APP__</script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+pillow
+pypdf
+pypdfium2
+reportlab

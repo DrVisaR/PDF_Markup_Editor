@@ -1,0 +1,37 @@
+{
+ "name": "pmk-build",
+ "private": true,
+ "version": "1.4.0",
+ "build": {
+  "appId": "com.drvisar.pdfmarkupmeasure",
+  "productName": "PDF Markup & Measure",
+  "directories": {
+   "app": "app",
+   "output": "out"
+  },
+  "electronVersion": "44.10.1",
+  "files": [
+   "**/*"
+  ],
+  "asar": true,
+  "compression": "normal",
+  "win": {
+   "target": [
+    {
+     "target": "portable",
+     "arch": [
+      "x64"
+     ]
+    }
+   ],
+   "icon": "app/icon.ico",
+   "signAndEditExecutable": false
+  },
+  "portable": {
+   "artifactName": "PDF-Markup-Measure-${version}-portable.exe"
+  }
+ },
+ "devDependencies": {
+  "electron-builder": "^26.0.12"
+ }
+}

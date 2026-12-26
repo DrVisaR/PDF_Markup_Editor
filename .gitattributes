@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.png binary
+*.ico binary
+libs/*.js -diff linguist-vendored
+dist/*.html -diff linguist-generated

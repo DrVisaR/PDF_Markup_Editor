@@ -1,0 +1,11 @@
+node_modules/
+__pycache__/
+desktop/out/
+desktop/app/PDF-Markup-Measure.html
+qa/fx/
+qa/out/
+*.log
+*.exe
+
+# Do not upload drawings or other PDF files to this public repository
+*.pdf

@@ -1,0 +1,9 @@
+{
+  "name": "pdf-markup-measure",
+  "productName": "PDF Markup & Measure",
+  "version": "1.4.0",
+  "description": "Offline PDF viewer with markup, scaled measurement, page tools, images and blank documents",
+  "main": "main.js",
+  "author": "DrVisaR",
+  "license": "UNLICENSED"
+}
