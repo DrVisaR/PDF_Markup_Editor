@@ -2,12 +2,13 @@
 
 This application opens PDF files and images. You can add markups, measure drawings and change pages. It operates without the internet.
 
-Version: 1.4.0
+Version: 1.5.0
 
 ## Functions
 
 - **Markups:** text, callout, arrow, line, rectangle, ellipse, cloud, highlight, pen and image.
 - **Measurements:** length, polylength, area, perimeter, count and angle. Set the scale from a known dimension or from a list.
+- **Keep tool:** a tool stays selected after each markup. You can set this option to off.
 - **Pages:** insert, delete, extract, merge, rotate and move.
 - **Images:** open PNG, JPG, GIF, BMP and WebP files. Push Ctrl+V to paste a screenshot.
 - **New documents:** make a blank PDF. You can select a grid, an engineering grid, a dot grid or lines as the background.

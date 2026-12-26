@@ -1,7 +1,7 @@
 {
   "name": "pdf-markup-measure-qa",
   "private": true,
-  "version": "1.4.0",
+  "version": "1.5.0",
   "scripts": {
     "fixtures": "python3 make_fixtures.py",
     "test": "node all.js"

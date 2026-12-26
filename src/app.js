@@ -42,6 +42,7 @@ const IC = {
   highlight: 'M3 21h9 M14.5 3.5l6 6-8 8H8.5v-4z M11 7l6 6',
   pen: 'M3 19c2.5-.5 3.5-5 6.5-7s4.5 1 6.5-1.5S18 5 21 4',
   image: 'M3 5h18v14H3z M3 16l5-5 4 4 3-3 6 6 M15.5 9.5a1.5 1.5 0 100-.01',
+  keep: 'M9 4h6l-1 6 3 3H7l3-3z M12 13v7',
   newdoc: 'M6 3h9l4 4v14H6z M15 3v4h4 M12.5 11v6 M9.5 14h6',
   calibrate: 'M3 15L15 3l6 6L9 21z M7 11l2 2 M10 8l2 2 M13 5l2 2',
   length: 'M3 12h18 M3 8v8 M21 8v8 M7 10l-2 2 2 2 M17 10l2 2-2 2',
@@ -83,8 +84,8 @@ const MEASURES = new Set(['length', 'polylength', 'area', 'perimeter', 'count', 
 const HINTS = {
   select: 'Click a markup to select · drag to move · drag handles to reshape · double-click text to edit · drag empty space to pan',
   pan: 'Drag to pan · Ctrl + wheel to zoom',
-  text: 'Click (or drag a width) to place a text box, then type',
-  callout: 'Press on the item to point at, drag to where the text should go, release, then type',
+  text: 'Click (or drag a width) to place a text box, then type · click existing text to edit it · Esc finishes',
+  callout: 'Press on the item to point at, drag to where the text should go, release, then type · click existing text to edit it · Esc finishes',
   pen: 'Drag to draw freehand',
   calibrate: 'Click both ends of a dimension you know (zoom in for accuracy). Shift snaps to 45°',
   count: 'Click each item to count · Enter or Esc finishes this count · Backspace removes the last one',
@@ -117,7 +118,7 @@ const SWATCHES = ['#d32f2f', '#e65100', '#f5c400', '#2e7d32', '#1565c0', '#6a1b9
 const S = {
   pdf: null, numPages: 0, pageNum: 1, page: null, P: null, zoom: 1,
   fileName: '', fileHandle: null, baseBytes: null, canSave: false, saveError: '',
-  markups: [], scales: {}, tool: 'select', sel: null, draft: null, drag: null, editingId: null, editingNew: false,
+  markups: [], scales: {}, tool: 'select', sel: null, draft: null, drag: null, editingId: null, editingNew: false, editSnap: null, keepTool: LS.get('keepTool', true),
   styles: Object.assign(JSON.parse(JSON.stringify(DEFAULT_STYLES)), LS.get('styles', {})),
   undo: [], redo: [], dirty: false, author: LS.get('author', ''), clip: null,
   px: 0, py: 0, ox: 0, oy: 0, baseScale: 0, hiresGen: 0, pageGen: 0, space: false, cursorS: null,
@@ -873,14 +874,21 @@ function updateThumbBadges() {
 /* ---------------- tool & draft handling ---------------- */
 function setTool(id) {
   if (id === 'image') { if (S.pdf) pickAndPlaceImage(); else toast('Open or create a PDF first, then add images to it'); return; }
-  if (S.editingId) commitEdit();
+  const edited = S.editingId;
+  if (edited) commitEdit();
   finishDraft('auto');
   S.tool = id;
-  document.querySelectorAll('.tool').forEach(b => b.classList.toggle('on', b.dataset.tool === id));
+  document.querySelectorAll('.tool[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === id));
   if (id !== 'select') S.sel = null;
+  else if (edited && S.markups.some(m => m.id === edited)) S.sel = edited; // typing, then Select: keep that text selected
   $('#stHint').textContent = HINTS[id] || (MULTI.has(id) ? HINTS.multi : HINTS.two);
   $('#stLive').textContent = '';
-  updateCursor(); renderProps(); requestDraw();
+  updateCursor(); renderProps(); highlightRow(); requestDraw();
+}
+function setKeepTool(on) {
+  S.keepTool = !!on; LS.set('keepTool', S.keepTool);
+  const b = $('#btnKeep'); b.classList.toggle('kept', S.keepTool); b.setAttribute('aria-pressed', S.keepTool);
+  b.title = S.keepTool ? 'Keep tool is ON: a tool stays selected after each markup. Click to turn off.' : 'Keep tool is OFF: each tool works once, then Select comes back. Click to turn on.';
 }
 function updateCursor() {
   scroller.style.cursor = (S.tool === 'pan' || S.space) ? 'grab' : S.tool === 'select' ? 'default' : 'crosshair';
@@ -892,41 +900,82 @@ function constrain(p, from, shiftKey, boxy) {
   else { const ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4), L = Math.hypot(dx, dy); dx = L * Math.cos(ang); dy = L * Math.sin(ang); }
   return s2pdf(a[0] + dx, a[1] + dy);
 }
+/* Page limits. These work in "view" units: page points as shown on screen (after page rotation),
+   with 0,0 at the top left and S.P.w x S.P.h at the bottom right. */
+const applyT = (t, p) => [t[0] * p[0] + t[2] * p[1] + t[4], t[1] * p[0] + t[3] * p[1] + t[5]];
+const toView = p => applyT(S.P.t, p), fromView = v => applyT(S.P.ti, v);
+const onPage = v => v[0] >= -0.01 && v[1] >= -0.01 && v[0] <= S.P.w + 0.01 && v[1] <= S.P.h + 0.01;
+function clampPage(p) { const v = toView(p); return onPage(v) ? p : fromView([clamp(v[0], 0, S.P.w), clamp(v[1], 0, S.P.h)]); }
+function clampFrom(from, p) { // pull p back along the line from->p until it is on the page (keeps angle or proportions)
+  const a = toView(from), b = toView(p); if (onPage(b)) return p; if (!onPage(a)) return clampPage(p);
+  let k = 1; [S.P.w, S.P.h].forEach((max, i) => { const d = b[i] - a[i]; if (b[i] < 0) k = Math.min(k, -a[i] / d); else if (b[i] > max) k = Math.min(k, (max - a[i]) / d); });
+  k = clamp(k, 0, 1); return fromView([a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k]);
+}
+function pagePoint(p, from, shiftKey, boxy) { p = clampPage(p); return shiftKey && from ? clampFrom(from, constrain(p, from, true, boxy)) : p; }
+function viewBounds(m) { updateOrigin(); const b = screenBounds(m), z = S.zoom; return { x0: (b.x0 - S.ox) / z, y0: (b.y0 - S.oy) / z, x1: (b.x1 - S.ox) / z, y1: (b.y1 - S.oy) / z }; }
+function limitMove(b, d) { // d: wanted move in page units; b: bounds before the move
+  const o = toView([0, 0]), v = sub(toView(d), o);
+  const lim = (lo, hi, max, x) => { let a = -lo, c = max - hi; if (a > c) [a, c] = [c, a]; return clamp(x, Math.min(a, 0), Math.max(c, 0)); };
+  return sub(fromView(add(o, [lim(b.x0, b.x1, S.P.w, v[0]), lim(b.y0, b.y1, S.P.h, v[1])])), [0, 0]);
+}
+function keepOnPage(m) { // shift a markup so all of it is on the page; for a callout only the text box shifts
+  if (!S.P || m.page !== S.pageNum) return false;
+  const co = m.type === 'callout' && m.pts.length === 3; let b;
+  if (co) { const a = toView(m.pts[1]), c = toView(m.pts[2]); b = { x0: Math.min(a[0], c[0]), x1: Math.max(a[0], c[0]), y0: Math.min(a[1], c[1]), y1: Math.max(a[1], c[1]) }; }
+  else b = viewBounds(m);
+  const ax = (lo, hi, max) => hi - lo >= max || lo < 0 ? -lo : hi > max ? max - hi : 0;
+  const dx = ax(b.x0, b.x1, S.P.w), dy = ax(b.y0, b.y1, S.P.h), tip = co ? clampPage(m.pts[0]) : null;
+  const moved = Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01 || (co && tip !== m.pts[0]);
+  if (!moved) return false;
+  const sh = q => { const v = toView(q); return fromView([v[0] + dx, v[1] + dy]); };
+  m.pts = co ? [tip, sh(m.pts[1]), sh(m.pts[2])] : m.pts.map(sh);
+  return true;
+}
+function isOffPage(m) { const b = viewBounds(m), c = [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2]; return !onPage(c); }
 function newMarkup(type, pts, extra = {}) {
   const now = new Date().toISOString();
   return Object.assign({ id: uid(), type, page: S.pageNum, pts, style: Object.assign({}, S.styles[type]), text: '', subject: TYPE_LABEL[type], comment: '', author: S.author || 'User', created: now, modified: now }, extra);
 }
 function commitMarkup(m) { pushUndo(); S.markups.push(m); refreshAll(); return m; }
+function placed(m, mode) { // a markup was just drawn: stay in the tool, or go back to Select with it selected
+  commitMarkup(m);
+  if (!S.keepTool && mode !== 'auto') { setTool('select'); S.sel = m.id; refreshAll(); }
+}
 const calloutW = () => S.styles.callout.fontSize * 15 * S.zoom; // default callout box width, in screen px
 function finishDraft(mode = 'commit') {
   const D = S.draft; if (!D) return; S.draft = null; $('#stLive').textContent = '';
   if (mode === 'cancel' && D.type !== 'count') { requestDraw(); return; }
-  if (D.type === 'count') { if (D.pts.length) commitMarkup(newMarkup('count', D.pts)); requestDraw(); return; }
+  if (D.type === 'count') { if (D.pts.length) placed(newMarkup('count', D.pts), mode); requestDraw(); return; }
   if (MULTI.has(D.type)) {
     const need = D.type === 'polylength' ? 2 : 3;
-    if (D.pts.length >= need) commitMarkup(newMarkup(D.type, D.pts));
+    if (D.pts.length >= need) placed(newMarkup(D.type, D.pts), mode);
     requestDraw(); return;
   }
   if (mode === 'auto') { requestDraw(); return; }
-  if (D.type === 'angle') { if (D.pts.length === 3) commitMarkup(newMarkup('angle', D.pts)); requestDraw(); return; }
-  if (D.type === 'pen') { if (D.pts.length > 1) commitMarkup(newMarkup('pen', D.pts)); requestDraw(); return; }
+  if (D.type === 'angle') { if (D.pts.length === 3) placed(newMarkup('angle', D.pts), mode); requestDraw(); return; }
+  if (D.type === 'pen') { if (D.pts.length > 1) placed(newMarkup('pen', D.pts), mode); requestDraw(); return; }
   const [a, b] = D.pts, sd = dist(pdf2s(a), pdf2s(b));
   if (D.type === 'calibrate') { if (sd > 3) openCalibrate(dist(a, b)); requestDraw(); return; }
   if (D.type === 'text') {
     let p2 = b;
-    if (sd < 8) { const { r, u } = frameVecs(S.P.rot), fs = S.styles.text.fontSize; p2 = add(add(a, mul(r, fs * 18)), mul(u, -fs * 2)); }
-    const m = newMarkup('text', [a, p2]); fitTextBox(m, S.P.rot); commitMarkup(m);
-    S.sel = m.id; setTool('select'); S.sel = m.id; startEdit(m, true); return;
+    if (sd < 8) { const { r, u } = frameVecs(S.P.rot), fs = S.styles.text.fontSize, room = S.P.w - toView(a)[0];
+      const W = room >= fs * 7 ? Math.min(fs * 18, room) : fs * 18; // near the right edge use the space that is left
+      p2 = add(add(a, mul(r, W)), mul(u, -fs * 2)); }
+    const m = newMarkup('text', [a, p2]); fitTextBox(m, S.P.rot); keepOnPage(m); commitMarkup(m);
+    if (!S.keepTool) setTool('select');
+    startEdit(m, true); return;
   }
   if (D.type === 'callout') {
     const tip = D.pts[0], s = pdf2s(D.pts[2] || D.pts[1]), ts = pdf2s(tip);
     if (dist(s, ts) < 8) { s[0] += 60; s[1] -= 50; }
     const bw = calloutW(), x0 = s[0] < ts[0] ? s[0] - bw : s[0];
     const m = newMarkup('callout', [tip, s2pdf(x0, s[1] - 6), s2pdf(x0 + bw, s[1] + 6)]);
-    fitTextBox(m, S.P.rot); commitMarkup(m); setTool('select'); S.sel = m.id; startEdit(m, true); return;
+    fitTextBox(m, S.P.rot); keepOnPage(m); commitMarkup(m);
+    if (!S.keepTool) setTool('select');
+    startEdit(m, true); return;
   }
   if (sd < 3) { requestDraw(); return; }
-  commitMarkup(newMarkup(D.type, [a, b]));
+  placed(newMarkup(D.type, [a, b]), mode);
 }
 
 /* ---------------- pointer events ---------------- */
@@ -934,8 +983,8 @@ function evS(e) { const r = scroller.getBoundingClientRect(); return [e.clientX 
 function onScrollbar(e) { const r = scroller.getBoundingClientRect(); return e.clientX - r.left > scroller.clientWidth || e.clientY - r.top > scroller.clientHeight; }
 scroller.addEventListener('pointerdown', e => {
   if (!S.P || onScrollbar(e)) return;
-  if (S.editingId) { commitEdit(); if (S.tool === 'select') return; }
-  const s = evS(e), p = s2pdf(...s);
+  if (S.editingId && e.button !== 1) { commitEdit(); return; } // a click away only finishes the text; it never starts a new markup
+  const s = evS(e); let p = s2pdf(...s);
   if (e.button === 1 || S.space || S.tool === 'pan') { e.preventDefault(); startPan(e); return; }
   if (e.button !== 0) return;
   scroller.setPointerCapture(e.pointerId);
@@ -948,22 +997,24 @@ scroller.addEventListener('pointerdown', e => {
       }
     }
     const hit = hitTest(s);
-    if (hit) { S.sel = hit.id; S.drag = { kind: 'move', m: hit, orig: JSON.parse(JSON.stringify(hit.pts)), start: s, startP: p, moved: false }; renderProps(); highlightRow(); requestDraw(); }
+    if (hit) { S.sel = hit.id; S.drag = { kind: 'move', m: hit, orig: JSON.parse(JSON.stringify(hit.pts)), start: s, startP: p, b: viewBounds(hit), moved: false }; renderProps(); highlightRow(); requestDraw(); }
     else { S.sel = null; renderProps(); highlightRow(); requestDraw(); startPan(e); }
     return;
   }
+  if (T === 'count' && !onPage(toView(p))) return; // nothing to count beside the page
+  p = clampPage(p);
   const D = S.draft;
   if (T === 'pen') { S.draft = { type: 'pen', pts: [p] }; return; }
   if (T === 'count') { if (!D) S.draft = { type: 'count', pts: [] }; S.draft.pts.push(p); $('#stLive').textContent = 'Count: ' + S.draft.pts.length; requestDraw(); return; }
   if (MULTI.has(T) || T === 'angle') {
     if (!D) S.draft = { type: T, pts: [p], cur: p };
-    else { const q = constrain(p, D.pts[D.pts.length - 1], e.shiftKey); if (dist(pdf2s(q), pdf2s(D.pts[D.pts.length - 1])) > 2) D.pts.push(q); }
+    else { const q = pagePoint(p, D.pts[D.pts.length - 1], e.shiftKey); if (dist(pdf2s(q), pdf2s(D.pts[D.pts.length - 1])) > 2) D.pts.push(q); }
     if (T === 'angle' && S.draft.pts.length === 3) finishDraft();
     requestDraw(); return;
   }
   if (TWO_PT.has(T)) {
     if (D && D.click) { // second click of click-click mode
-      if (T === 'callout') D.pts[2] = p; else D.pts[1] = constrain(p, D.pts[0], e.shiftKey, BOXY.has(T));
+      if (T === 'callout') D.pts[2] = p; else D.pts[1] = pagePoint(p, D.pts[0], e.shiftKey, BOXY.has(T));
       finishDraft(); return;
     }
     S.draft = { type: T, pts: T === 'callout' ? [p, p, p] : [p, p], start: s, moved: false, click: false };
@@ -982,10 +1033,10 @@ scroller.addEventListener('pointermove', e => {
     if (!G.moved) { pushUndo(); G.moved = true; }
     const m = G.m;
     if (G.kind === 'move') {
-      const d = sub(p, G.startP); m.pts = G.orig.map(q => add(q, d));
+      const d = limitMove(G.b, sub(p, G.startP)); m.pts = G.orig.map(q => add(q, d));
     } else if (G.kind === 'handle') {
       const h = G.h;
-      if (h.kind === 'pt') { const prev = h.i > 0 ? m.pts[h.i - 1] : (m.pts.length > 1 ? m.pts[1] : null); m.pts[h.i] = constrain(p, prev, e.shiftKey); }
+      if (h.kind === 'pt') { const prev = h.i > 0 ? m.pts[h.i - 1] : (m.pts.length > 1 ? m.pts[1] : null); m.pts[h.i] = pagePoint(p, prev, e.shiftKey); }
       else {
         const i0 = m.type === 'callout' ? 1 : 0, r = screenRect(G.orig[i0], G.orig[i0 + 1]), opp = r.corners[(h.i + 2) % 4];
         let t = s;
@@ -994,8 +1045,9 @@ scroller.addEventListener('pointermove', e => {
           if (Math.abs(dx) / ar > Math.abs(dy)) dy = Math.sign(dy || 1) * Math.abs(dx) / ar; else dx = Math.sign(dx || 1) * Math.abs(dy) * ar;
           t = [opp[0] + dx, opp[1] + dy];
         }
-        m.pts[i0] = s2pdf(opp[0], opp[1]); m.pts[i0 + 1] = s2pdf(t[0], t[1]);
-        if (m.type === 'text' || m.type === 'callout') fitTextBox(m, S.P.rot);
+        const fixed = s2pdf(opp[0], opp[1]), to = s2pdf(t[0], t[1]);
+        m.pts[i0] = fixed; m.pts[i0 + 1] = m.type === 'image' && !e.shiftKey ? clampFrom(fixed, to) : clampPage(to);
+        if (m.type === 'text' || m.type === 'callout') { fitTextBox(m, S.P.rot); keepOnPage(m); }
       }
     }
     m.modified = new Date().toISOString();
@@ -1003,13 +1055,13 @@ scroller.addEventListener('pointermove', e => {
   }
   const D = S.draft;
   if (!D) { if (S.tool === 'select') scroller.style.cursor = hitTest(s) ? 'move' : 'default'; return; }
-  if (D.type === 'pen') { if (dist(pdf2s(D.pts[D.pts.length - 1]), s) > 1.5) D.pts.push(p); requestDraw(); return; }
-  if (MULTI.has(D.type) || D.type === 'angle') { D.cur = constrain(p, D.pts[D.pts.length - 1], e.shiftKey); requestDraw(); return; }
+  if (D.type === 'pen') { const q = clampPage(p); if (dist(pdf2s(D.pts[D.pts.length - 1]), pdf2s(q)) > 1.5) D.pts.push(q); requestDraw(); return; }
+  if (MULTI.has(D.type) || D.type === 'angle') { D.cur = pagePoint(p, D.pts[D.pts.length - 1], e.shiftKey); requestDraw(); return; }
   if (D.type === 'count') return;
   if (TWO_PT.has(D.type)) {
     if (!D.click && !D.moved && dist(s, D.start) > 4) D.moved = true;
-    if (D.type === 'callout') D.pts[2] = p;
-    else D.pts[1] = constrain(p, D.pts[0], e.shiftKey, BOXY.has(D.type) && D.type !== 'text');
+    if (D.type === 'callout') D.pts[2] = clampPage(p);
+    else D.pts[1] = pagePoint(p, D.pts[0], e.shiftKey, BOXY.has(D.type) && D.type !== 'text');
     if (D.type === 'calibrate' || D.type === 'length') { const sc = scaleOf(S.pageNum); $('#stLive').textContent = D.type === 'calibrate' ? 'Paper length: ' + (dist(D.pts[0], D.pts[1]) / 72).toFixed(3) + ' in' : ''; }
     requestDraw();
   }
@@ -1024,11 +1076,16 @@ scroller.addEventListener('pointerup', e => {
   const D = S.draft; if (!D) return;
   if (D.type === 'pen') { finishDraft(); return; }
   if (TWO_PT.has(D.type) && !D.click) {
+    if (!D.moved && (D.type === 'text' || D.type === 'callout')) { // a plain click on existing text edits it
+      const t = textAt(D.start); if (t) { S.draft = null; startEdit(t); return; }
+    }
     if (D.moved) finishDraft();
     else if (D.type === 'text') finishDraft();
     else D.click = true; // click-click mode: wait for second click
   }
 });
+// the text box opens during the press; stop the browser from then taking the keyboard focus away from it
+scroller.addEventListener('mousedown', e => { if (S.editingId) e.preventDefault(); });
 scroller.addEventListener('dblclick', e => {
   if (!S.P) return;
   const D = S.draft;
@@ -1056,13 +1113,27 @@ function updateCursorReadout() { }
 
 /* ---------------- text editing ---------------- */
 function editBoxFrame(m) { const i = m.type === 'callout' ? 1 : 0; return boxFrame(m.pts[i], m.pts[i + 1], S.P.rot); }
+function textAt(s) { // topmost text box or callout box under a screen point
+  for (let i = S.markups.length - 1; i >= 0; i--) {
+    const m = S.markups[i]; if (m.page !== S.pageNum || (m.type !== 'text' && m.type !== 'callout')) continue;
+    const k = m.type === 'callout' ? 1 : 0, r = screenRect(m.pts[k], m.pts[k + 1]);
+    if (s[0] >= r.x0 - 2 && s[0] <= r.x1 + 2 && s[1] >= r.y0 - 2 && s[1] <= r.y1 + 2) return m;
+  }
+  return null;
+}
+/* While text is being edited its markup is the selected one, so the Properties panel shows its font,
+   colour and border and changes them live. Typing and style changes in one session are one undo step. */
 function startEdit(m, isNew) {
   if (m.page !== S.pageNum) return;
-  S.editingId = m.id; S.editingNew = !!isNew; S.editOrig = m.text || '';
+  if (S.editingId) commitEdit();
+  S.editSnap = isNew ? null : snapshot();
+  S.sel = m.id; S.editingId = m.id; S.editingNew = !!isNew; S.editOrig = m.text || '';
   editor.value = m.text || ''; editor.style.display = 'block';
   positionEditor(); requestDraw();
-  editor.focus({ preventScroll: true }); if (!isNew) editor.select();
+  renderProps(); highlightRow();
+  focusEditor(); if (!isNew) editor.select();
 }
+function focusEditor() { if (S.editingId) editor.focus({ preventScroll: true }); }
 function positionEditor() {
   const m = S.markups.find(x => x.id === S.editingId); if (!m) return;
   const f = editBoxFrame(m), z = S.zoom, bl = pdf2s(f.o), pad = textPad(m.style.fontSize) * z;
@@ -1074,24 +1145,37 @@ function positionEditor() {
 }
 editor.addEventListener('input', () => {
   const m = S.markups.find(x => x.id === S.editingId); if (!m) return;
-  m.text = editor.value; fitTextBox(m, S.P.rot); requestDraw();
+  m.text = editor.value; fitTextBox(m, S.P.rot); keepOnPage(m); setDirty(); requestDraw();
+  const pt = $('#props textarea[data-k=text]'); if (pt) pt.value = m.text;
 });
 editor.addEventListener('keydown', e => {
   if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); commitEdit(); }
+  else if (e.key === 'Tab') { e.preventDefault(); const f = $('#props input[data-k=fontSize]'); if (f) { f.focus(); f.select(); } }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); e.shiftKey ? saveAs() : save(); }
   e.stopPropagation();
 });
-editor.addEventListener('blur', () => commitEdit());
+// Editing ends on purpose only: Esc, Ctrl+Enter, a click away, another tool, page or command. Using the
+// Properties panel, the zoom controls or another window does not end it. (#scroller, #tools and #viewbar
+// finish the edit themselves when they need to.)
+document.addEventListener('pointerdown', e => {
+  if (S.editingId && !e.target.closest('#editor, #props, #scroller, #tools, #viewbar, #menu')) commitEdit();
+}, true);
 function commitEdit() {
   const id = S.editingId; if (!id) return;
   S.editingId = null; if (document.activeElement === editor) editor.blur(); editor.style.display = 'none';
   const m = S.markups.find(x => x.id === id); if (!m) return;
   const txt = editor.value;
+  const snap = S.editSnap; S.editSnap = null;
+  const pushSnap = () => { S.undo.push(snap); if (S.undo.length > 300) S.undo.shift(); S.redo = []; };
+  if (S.tool !== 'select') S.sel = null; // the tool stays active, so the panel goes back to its defaults
   if (!txt.trim() && m.type === 'text') { // empty text box: remove it
-    if (S.editingNew) S.undo.pop(); else { m.text = S.editOrig; pushUndo(); }
+    if (S.editingNew) S.undo.pop(); else pushSnap();
     S.markups = S.markups.filter(x => x !== m); S.sel = null; setDirty(S.undo.length > 0 || S.dirty); refreshAll(); return;
   }
-  if (txt !== S.editOrig && !S.editingNew) { m.text = S.editOrig; pushUndo(); }
-  m.text = txt; m.modified = new Date().toISOString(); fitTextBox(m, S.P.rot); setDirty(); refreshAll();
+  m.text = txt;
+  const changed = S.editingNew || (snap && JSON.stringify(JSON.parse(snap).m.find(x => x.id === id)) !== JSON.stringify(m));
+  if (changed) { if (!S.editingNew) pushSnap(); m.modified = new Date().toISOString(); fitTextBox(m, S.P.rot); keepOnPage(m); setDirty(); }
+  refreshAll();
 }
 
 /* ---------------- keyboard ---------------- */
@@ -1101,7 +1185,15 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && $('#modalWrap').classList.contains('show')) { e.preventDefault(); closeModal(); return; }
   if (tag === 'input' && e.target.type === 'file') e.target.blur(); // hidden file pickers can keep focus after a dialog closes
   else if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-    if (e.key === 'Escape') e.target.blur();
+    const inProps = S.editingId && e.target.closest('#props');
+    if (inProps && (e.key === 'Escape' || (e.key === 'Enter' && tag === 'input'))) { e.preventDefault(); e.target.blur(); focusEditor(); } // back to typing
+    else if (e.key === 'Escape') e.target.blur();
+    return;
+  }
+  if (S.editingId && !$('#modalWrap').classList.contains('show')) { // the keyboard belongs to the open text box
+    if (e.key === 'Escape') { e.preventDefault(); commitEdit(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); e.shiftKey ? saveAs() : save(); }
+    else focusEditor(); // the character itself then goes into the text
     return;
   }
   if ($('#modalWrap').classList.contains('show')) { if (e.key === 'Escape') closeModal(); return; }
@@ -1118,11 +1210,11 @@ document.addEventListener('keydown', e => {
   if (ctrl && k === 'g') { e.preventDefault(); if (S.P) { $('#pageInput').focus(); $('#pageInput').select(); } return; }
   if (ctrl && k === 'n') { e.preventDefault(); openNewDocDialog(); return; }
   if (ctrl && e.shiftKey && k === 'v') { e.preventDefault(); S.pasteAsPage = Date.now(); pasteClipboardAsPage(); return; } // browsers treat Ctrl+Shift+V as plain-text paste, so read the picture directly
-  if (ctrl && k === 'd') { e.preventDefault(); const m0 = selected(); if (m0) { const m = JSON.parse(JSON.stringify(m0)); m.id = uid(); const off = 14 / S.zoom; m.pts = m.pts.map(q => [q[0] + off, q[1] - off]); commitMarkup(m); S.sel = m.id; refreshAll(); } return; }
+  if (ctrl && k === 'd') { e.preventDefault(); const m0 = selected(); if (m0) { const m = JSON.parse(JSON.stringify(m0)); m.id = uid(); const off = 14 / S.zoom; m.pts = m.pts.map(q => [q[0] + off, q[1] - off]); keepOnPage(m); commitMarkup(m); S.sel = m.id; refreshAll(); } return; }
   if (ctrl) return;
   if (e.key === ' ') { if (!S.space) { S.space = true; updateCursor(); } e.preventDefault(); return; }
   if (e.key === 'Escape') { if (S.draft) { finishDraft('cancel'); } else if (S.sel) { S.sel = null; refreshAll(); } else if (S.tool !== 'select') setTool('select'); return; }
-  if (e.key === 'Enter') { if (S.draft) finishDraft(); else { const m = selected(); if (m && (m.type === 'text' || m.type === 'callout')) startEdit(m); } return; }
+  if (e.key === 'Enter') { e.preventDefault(); if (S.draft) finishDraft(); else { const m = selected(); if (m && (m.type === 'text' || m.type === 'callout')) startEdit(m); } return; }
   if (e.key === 'Backspace' || e.key === 'Delete') {
     e.preventDefault();
     if (S.draft && (MULTI.has(S.draft.type) || S.draft.type === 'count' || S.draft.type === 'angle')) { S.draft.pts.pop(); if (!S.draft.pts.length) S.draft = null; requestDraw(); return; }
@@ -1136,7 +1228,8 @@ document.addEventListener('keydown', e => {
   if (S.sel && e.key.startsWith('Arrow')) {
     e.preventDefault(); const m = selected(); const step = (e.shiftKey ? 10 : 1) / S.zoom;
     const ds = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
-    const a = s2pdf(0, 0), b = s2pdf(ds[0] * S.zoom, ds[1] * S.zoom), d = sub(b, a);
+    const a = s2pdf(0, 0), b = s2pdf(ds[0] * S.zoom, ds[1] * S.zoom), d = limitMove(viewBounds(m), sub(b, a));
+    if (Math.hypot(d[0], d[1]) < 1e-6) return; // already at the edge of the page
     pushUndo(); m.pts = m.pts.map(q => add(q, d)); refreshAll(); return;
   }
   if (k === 'w' && S.P) { fitTo('width'); return; }
@@ -1147,7 +1240,9 @@ document.addEventListener('keyup', e => { if (e.key === ' ') { S.space = false; 
 // keys released while the window is in the background never send keyup; don't leave Space-pan stuck on
 window.addEventListener('blur', () => { if (S.space) { S.space = false; updateCursor(); } });
 scroller.addEventListener('pointercancel', () => { if (S.drag) { const G = S.drag; S.drag = null; updateCursor(); if (G.kind !== 'pan' && G.moved) { setDirty(); refreshAll(); } } });
-function deleteSelected() { const m = selected(); if (!m) return; pushUndo(); S.markups = S.markups.filter(x => x !== m); S.sel = null; refreshAll(); }
+function deleteSelected() {
+  const id = S.sel; if (S.editingId) commitEdit();
+  const m = S.markups.find(x => x.id === id); if (!m) return; pushUndo(); S.markups = S.markups.filter(x => x !== m); S.sel = null; refreshAll(); }
 
 /* ---------------- properties panel ---------------- */
 let propUndoPushed = false;
@@ -1192,19 +1287,20 @@ function renderProps() {
     inp.addEventListener('focus', () => { propUndoPushed = false; });
     const ev = inp.type === 'checkbox' || inp.type === 'color' ? 'input' : 'input';
     inp.addEventListener(ev, () => applyProp(inp.dataset.k, inp.type === 'checkbox' ? inp.checked : inp.value));
-    inp.addEventListener('change', () => { propUndoPushed = false; if (inp.type === 'checkbox') renderProps(); renderList(); });
+    inp.addEventListener('change', () => { propUndoPushed = false; if (inp.type === 'checkbox') renderProps(); renderList(); if (/checkbox|color|range/.test(inp.type)) focusEditor(); });
   });
-  box.querySelectorAll('.sw').forEach(sw => sw.onclick = () => { propUndoPushed = false; applyProp('color', sw.dataset.c); propUndoPushed = false; renderProps(); });
+  box.querySelectorAll('.sw').forEach(sw => sw.onclick = () => { propUndoPushed = false; applyProp('color', sw.dataset.c); propUndoPushed = false; renderProps(); focusEditor(); });
   const pd = $('#pDelete'); if (pd) pd.onclick = deleteSelected;
-  const pf = $('#pDefault'); if (pf) pf.onclick = () => { S.styles[m.type] = Object.assign({}, m.style); LS.set('styles', S.styles); toast('New ' + TYPE_LABEL[m.type] + ' markups will use this style.'); };
+  const pf = $('#pDefault'); if (pf) pf.onclick = () => { S.styles[m.type] = Object.assign({}, m.style); LS.set('styles', S.styles); toast('New ' + TYPE_LABEL[m.type] + ' markups will use this style.'); focusEditor(); };
 }
 function applyProp(k, v) {
   const m = selected();
-  if (m && !propUndoPushed) { pushUndo(); propUndoPushed = true; }
+  const editing = m && S.editingId === m.id; // an open text box records its own single undo step
+  if (m && !editing && !propUndoPushed) { pushUndo(); propUndoPushed = true; }
   const st = m ? m.style : S.styles[S.tool];
   if (!st && !m) return;
   if (k === 'subject' || k === 'comment') { m[k] = v; m.modified = new Date().toISOString(); scheduleList(); return; }
-  if (k === 'text') { m.text = v; fitTextBox(m, S.P.rot); m.modified = new Date().toISOString(); requestDraw(); scheduleList(); return; }
+  if (k === 'text') { m.text = v; if (editing) editor.value = v; setDirty(); fitTextBox(m, S.P.rot); keepOnPage(m); m.modified = new Date().toISOString(); requestDraw(); scheduleList(); return; }
   if (k === 'hasFill') { if (!v) { if (st.fill) st._lastFill = st.fill; st.fill = null; } else st.fill = st._lastFill || (m ? DEFAULT_STYLES[m.type].fill : DEFAULT_STYLES[S.tool].fill) || '#ffffff'; }
   else if (k === 'fill') { st.fill = v; st._lastFill = v; }
   else if (k === 'color') { st.color = v; const ci = $('#props input[data-k=color]'); if (ci) ci.value = v; }
@@ -1214,7 +1310,7 @@ function applyProp(k, v) {
     const lim = { width: [0, 50], fontSize: [2, 300], opacity: [0.05, 1], fillOpacity: [0, 1] }[k] || [-1e9, 1e9];
     st[k] = clamp(n, lim[0], lim[1]);
   }
-  if (m) { m.modified = new Date().toISOString(); if ((k === 'fontSize') && (m.type === 'text' || m.type === 'callout')) fitTextBox(m, S.P.rot); setDirty(); }
+  if (m) { m.modified = new Date().toISOString(); if ((k === 'fontSize') && (m.type === 'text' || m.type === 'callout')) { fitTextBox(m, S.P.rot); keepOnPage(m); } setDirty(); }
   else LS.set('styles', S.styles);
   requestDraw(); scheduleList();
 }
@@ -1244,7 +1340,9 @@ function renderList() {
   $('#listBody').querySelectorAll('tbody tr').forEach(tr => tr.onclick = async () => {
     const m = S.markups.find(x => x.id === tr.dataset.id); if (!m) return;
     if (m.page !== S.pageNum) await gotoPage(m.page);
-    setTool('select'); S.sel = m.id; scrollToMarkup(m); refreshAll();
+    setTool('select'); S.sel = m.id;
+    if (m.page === S.pageNum && isOffPage(m)) { pushUndo(); keepOnPage(m); toast('This markup was off the page, so it was moved back. Ctrl+Z to undo.', 5000); }
+    scrollToMarkup(m); refreshAll();
   });
   // totals per type (summed in real units, so mixed-scale pages add correctly)
   const tot = {};
@@ -2236,7 +2334,7 @@ async function placeImageFile(file, at, k = 0) {
     if (ps[0] < b.x0 || ps[0] > b.x1 || ps[1] < b.y0 || ps[1] > b.y1) c = s2pdf((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2); }
   c = add(c, mul(sub(r, u), 14 * k / z)); // several dropped at once: fan them out
   const m = newMarkup('image', [sub(sub(c, mul(r, W / 2)), mul(u, H / 2)), add(add(c, mul(r, W / 2)), mul(u, H / 2))], { imgId: id, subject: 'Image', comment: file.name && !/^image\.\w+$/.test(file.name) ? file.name : '' });
-  commitMarkup(m); if (S.tool !== 'select') setTool('select'); S.sel = m.id; refreshAll();
+  keepOnPage(m); commitMarkup(m); if (S.tool !== 'select') setTool('select'); S.sel = m.id; refreshAll();
   toast('Image placed. Drag to move, drag a corner to resize (Shift = stretch). Ctrl+Z to undo.', 4000);
   return m;
 }
@@ -2291,7 +2389,9 @@ async function pasteClipboardAsPage() {
 function pasteMarkup(m) {
   if (m.type === 'image' && !S.images[m.imgId]) { toast('That image is no longer available to paste'); return; }
   m.id = uid(); const off = 14 / S.zoom; if (m.page === S.pageNum) m.pts = m.pts.map(q => [q[0] + off, q[1] - off]);
-  m.page = S.pageNum; m.created = m.modified = new Date().toISOString(); commitMarkup(m); S.sel = m.id; refreshAll();
+  m.page = S.pageNum; m.created = m.modified = new Date().toISOString(); keepOnPage(m);
+  if (S.tool !== 'select') setTool('select'); // so the pasted markup can be moved at once
+  commitMarkup(m); S.sel = m.id; refreshAll();
 }
 
 /* ---------------- new blank documents and page backgrounds ---------------- */
@@ -2361,7 +2461,13 @@ function buildToolbar() {
     const b = document.createElement('button'); b.className = 'tool'; b.dataset.tool = t.id; b.title = `${t.label} (${t.key.toUpperCase()})`;
     b.innerHTML = svg(IC[t.id], t.id === 'perimeter' ? 'stroke-dasharray="3 2"' : '') + `<span>${t.label}</span>`;
     b.onclick = () => setTool(t.id); grp.appendChild(b);
+    if (t.id === 'pan') {
+      const k = document.createElement('button'); k.id = 'btnKeep'; k.className = 'tool'; k.innerHTML = svg(IC.keep) + '<span>Keep tool</span>';
+      k.onclick = () => { setKeepTool(!S.keepTool); toast(S.keepTool ? 'Keep tool is on: a tool stays selected until you pick another or press Esc.' : 'Keep tool is off: after one markup, Select comes back.'); focusEditor(); };
+      grp.appendChild(k);
+    }
   }
+  setKeepTool(S.keepTool);
   $('#btnNew').innerHTML = svg(IC.newdoc) + 'New'; $('#btnOpen').innerHTML = svg(IC.open) + 'Open'; $('#btnSave').innerHTML = svg(IC.save) + 'Save';
   $('#btnUndo').innerHTML = svg(IC.undo); $('#btnRedo').innerHTML = svg(IC.redo); $('#btnSettings').innerHTML = svg(IC.gear);
 }
@@ -2421,4 +2527,4 @@ window.addEventListener('beforeunload', e => { if (S.dirty) { e.preventDefault()
 setTool('select');
 renderList();
 // test hook
-window.__pmk = { placeImageFile, routeFiles, imagesToPdf, createBlankDoc, openNewDocDialog, readImage, rotatePages, movePages, selectedPages, geom, screenBounds, hitTest, selected, fmtArea, wrapText, rangeText, fitTo, zoomBy, labelBox, frameVecs, boxFrame, describeRatio, PRESETS, PT_M, ZOOM_PCT, insertBlankPages, insertFromPdf, deletePages, parseRange, doUndo, doRedo, runMerge, addMergeFiles, openMergeDialog, extractPages, S, loadBytes, buildPdfBytes, gotoPage, setTool, setZoom, pdf2s, s2pdf, measure, parseLength, fmtLen, applyScale, fitTextBox, commitMarkup, newMarkup, startEdit, commitEdit };
+window.__pmk = { keepOnPage, viewBounds, setKeepTool, placeImageFile, routeFiles, imagesToPdf, createBlankDoc, openNewDocDialog, readImage, rotatePages, movePages, selectedPages, geom, screenBounds, hitTest, selected, fmtArea, wrapText, rangeText, fitTo, zoomBy, labelBox, frameVecs, boxFrame, describeRatio, PRESETS, PT_M, ZOOM_PCT, insertBlankPages, insertFromPdf, deletePages, parseRange, doUndo, doRedo, runMerge, addMergeFiles, openMergeDialog, extractPages, S, loadBytes, buildPdfBytes, gotoPage, setTool, setZoom, pdf2s, s2pdf, measure, parseLength, fmtLen, applyScale, fitTextBox, commitMarkup, newMarkup, startEdit, commitEdit };

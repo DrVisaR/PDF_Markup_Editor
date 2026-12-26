@@ -9,3 +9,4 @@ qa/out/
 
 # Do not upload drawings or other PDF files to this public repository
 *.pdf
+desktop/app/package-lock.json
