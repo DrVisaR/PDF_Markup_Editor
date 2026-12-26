@@ -1,6 +1,6 @@
 # Third-party notices
 
-The application contains the software in this table. The files in `libs` are the official releases without changes. The same code is in `dist/PDF-Markup-Measure.html`.
+The PolyForm Strict License in the `LICENSE` file does not apply to this software. The application contains the software in this table. The files in `libs` are the official releases without changes. The same code is in `dist/PDF-Markup-Measure.html`.
 
 | Software | Version | License | License text |
 |---|---|---|---|

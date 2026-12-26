@@ -91,6 +91,13 @@ This repository is public. Do not upload project drawings, client files or passw
 
 ## License
 
-This repository has no license at this time. The owner keeps all rights to the application code.
+This application uses the PolyForm Strict License 1.0.0. The `LICENSE` file has the full terms.
 
-The libraries in `libs` have their own licenses. Refer to `THIRD_PARTY_NOTICES.md`.
+- You can use the application for noncommercial purposes.
+- You cannot use it for commercial purposes.
+- You cannot distribute it.
+- You cannot change it or make new works from it.
+
+For other uses, ask the owner for permission.
+
+This license does not apply to the libraries in `libs`. They have their own licenses. Refer to `THIRD_PARTY_NOTICES.md`.
